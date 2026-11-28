@@ -28,10 +28,11 @@ public static class NexPdfEngine
         : OperatingSystem.IsMacOS() ? "macos"
         : "linux";
 
-    /// <summary>Activates a license (key or XML). <paramref name="appId"/> is the bundle id / package name.</summary>
+    /// <summary>Activates a license (key or XML). <paramref name="appId"/> is the bundle id / package name.
+    /// True for a commercial license (engine status 2) or a trial (1).</summary>
     public static bool Activate(string license, string appId)
     {
-        if (nexpdf_license_activate(license, Platform, appId) == 1) return true;
+        if (nexpdf_license_activate(license, Platform, appId) >= 1) return true;
         LastError = TakeError();
         return false;
     }

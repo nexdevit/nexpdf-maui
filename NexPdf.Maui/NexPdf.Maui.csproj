@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Nexdevit.NexPdf.Maui</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Description>NexPDF for .NET MAUI: a native PDF view with pinch and double-tap zoom, powered by the NexPDF engine.</Description>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">15.0</SupportedOSPlatformVersion>
@@ -19,19 +19,35 @@
   <ItemGroup>
   </ItemGroup>
 
-  <!-- Native engine per platform. Build them with scripts/build-ios-xcframework.sh and the
-       Android SDK build (jniLibs), or cargo build -p nexpdf-ffi on Windows. -->
+  <!-- Native engine per platform, from $(NexPdfNativeDir) (default: native/ next to this project), laid
+       out as the release assets unpack:
+         native/NexPdfCore.xcframework                  NexPdfCore.xcframework.zip
+         native/android/jni/<abi>/libnexpdf_ffi.so       jni/ of nexpdf-android-<version>.aar
+         native/windows/nexpdf_ffi.dll                   lib/ of nexpdf-ffi-<version>-windows-x64.zip -->
+  <PropertyGroup>
+    <NexPdfNativeDir Condition="'$(NexPdfNativeDir)' == ''">$(MSBuildThisFileDirectory)../native/</NexPdfNativeDir>
+    <_NexPdfNative>$([MSBuild]::EnsureTrailingSlash('$(NexPdfNativeDir)'))</_NexPdfNative>
+    <NexPdfXcframework>$(_NexPdfNative)NexPdfCore.xcframework</NexPdfXcframework>
+    <NexPdfAndroidLibs>$(_NexPdfNative)android/</NexPdfAndroidLibs>
+    <NexPdfWindowsDll>$(_NexPdfNative)windows/nexpdf_ffi.dll</NexPdfWindowsDll>
+  </PropertyGroup>
   <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios' Or $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">
-    <NativeReference Include="../../swift/NexPdfCore.xcframework">
+    <NativeReference Include="$(NexPdfXcframework)">
       <Kind>Static</Kind>
       <ForceLoad>true</ForceLoad>
       <Frameworks>Security</Frameworks>
     </NativeReference>
   </ItemGroup>
   <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">
-    <AndroidNativeLibrary Include="../../android/src/main/jniLibs/**/libnexpdf_ffi.so" />
+    <AndroidNativeLibrary Include="$(NexPdfAndroidLibs)**/libnexpdf_ffi.so" />
   </ItemGroup>
   <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
-    <None Include="../../../target/release/nexpdf_ffi.dll" Link="nexpdf_ffi.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../../../target/release/nexpdf_ffi.dll')" />
+    <None Include="$(NexPdfWindowsDll)" Link="nexpdf_ffi.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(NexPdfWindowsDll)')" />
   </ItemGroup>
+  <Target Name="NexPdfCheckNative" BeforeTargets="Build">
+    <Error Condition="($([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios' Or $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst') And !Exists('$(NexPdfXcframework)')"
+           Text="NexPDF: NexPdfCore.xcframework not found at $(NexPdfXcframework). Unzip NexPdfCore.xcframework.zip from the release into $(_NexPdfNative)." />
+    <Error Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android' And !Exists('$(NexPdfAndroidLibs)')"
+           Text="NexPDF: Android engine libraries not found at $(NexPdfAndroidLibs). Unzip jni/ of nexpdf-android-*.aar from the release into $(_NexPdfNative)android/." />
+  </Target>
 </Project>

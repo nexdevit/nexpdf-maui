@@ -4,7 +4,7 @@
 > The NexPDF engine it calls is proprietary and distributed separately as binaries; viewing works
 > without a key, and every other feature needs a NexPDF license key. The engine for each release is
 > attached to this repository's [Releases](../../releases). Synced from the NexPDF source tree at
-> commit `6b89202`.
+> commit `9ac53e8`.
 
 
 `PdfView` is a native PDF view for Android, iOS, Mac Catalyst and Windows. It stacks the pages vertically and renders them in the background with the NexPDF engine. It supports pinch-to-zoom and double-tap zoom, keeping the point under your finger in place.
@@ -20,7 +20,7 @@ Content = view;
 await view.LoadAsync(await File.ReadAllBytesAsync(path));
 ```
 
-In XAML: `<nex:PdfView DocumentBytes="{Binding Pdf}" />` with `xmlns:nex="clr-namespace:NexPdf.Maui;assembly=NexPdf.Maui"`.
+In XAML: `<nex:PdfView DocumentBytes="{Binding Pdf}" />` with `xmlns:nex="clr-namespace:Nexdevit.NexPdf.Maui;assembly=NexPdf.Maui"`.
 
 - **Document:** `view.Document` is the full `NexPdfDocument`. Use it to render, save, export Markdown or DOCX, or for `AskDocumentJson()`, the offline retrieval behind the document assistant. Call `ReloadAsync()` after editing it.
 - **Navigation:** `GoToPageAsync(page)`, `SetZoom(z)` (1 = fit width), `CurrentPage`, `PageCount`.
@@ -28,16 +28,20 @@ In XAML: `<nex:PdfView DocumentBytes="{Binding Pdf}" />` with `xmlns:nex="clr-na
 
 ## Native engine
 
-| Platform | What to build | Picked up from |
+The project links the NexPDF engine from `native/` next to it (or from `-p:NexPdfNativeDir=<folder>`). Download the assets of the matching release from the [Releases](https://github.com/nexdevit/nexpdf-maui/releases) of `nexdevit/nexpdf-maui` and unpack them:
+
+| Platform | Release asset | Unpack to |
 | --- | --- | --- |
-| iOS, Mac Catalyst | `scripts/build-ios-xcframework.sh` | `sdks/swift/NexPdfCore.xcframework`, linked statically |
-| Android | the Android SDK build | `sdks/android/src/main/jniLibs/<abi>/libnexpdf_ffi.so` |
-| Windows | `cargo build --release -p nexpdf-ffi` | `target/release/nexpdf_ffi.dll` |
+| iOS, Mac Catalyst | `NexPdfCore.xcframework.zip` | `native/NexPdfCore.xcframework` (linked statically) |
+| Android | `nexpdf-android-<version>.aar` (its `jni/` folder) | `native/android/jni/<abi>/libnexpdf_ffi.so` |
+| Windows | `nexpdf-ffi-<version>-windows-x64.zip` (`lib/nexpdf_ffi.dll`) | `native/windows/nexpdf_ffi.dll` |
+
+`native/README.md` has the commands. The build stops with a message naming the missing folder when the engine for the target platform is not there. In the NexPDF source tree, the engine builds are used instead (`scripts/build-ios-xcframework.sh`, the Android SDK build, `cargo build --release -p nexpdf-ffi`).
 
 Build with the MAUI workload installed (`dotnet workload install maui`):
 
 ```bash
-dotnet build sdks/maui/NexPdf.Maui -f net10.0-android
+dotnet build NexPdf.Maui -f net10.0-android
 ```
 
 ## Status
