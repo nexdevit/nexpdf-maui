@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace NexPdf.Maui;
+namespace Nexdevit.NexPdf.Maui;
 
 /// <summary>Engine-wide calls: licensing, page geometry and errors.</summary>
 public static class NexPdfEngine

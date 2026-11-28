@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace NexPdf.Maui;
+namespace Nexdevit.NexPdf.Maui;
 
 /// <summary>
 /// A scrolling PDF view: pages stacked vertically, rendered in the background,

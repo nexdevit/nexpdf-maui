@@ -2,14 +2,15 @@
 
 > This repository holds the open-source (MIT) bindings and viewer components of **NexPDF**, a commercial PDF SDK.
 > The NexPDF engine it calls is proprietary and distributed separately as binaries; viewing works
-> without a key, and every other feature needs a NexPDF license key. Synced from the NexPDF source
-> tree at commit `f43c339`.
+> without a key, and every other feature needs a NexPDF license key. The engine for each release is
+> attached to this repository's [Releases](../../releases). Synced from the NexPDF source tree at
+> commit `1fafee2`.
 
 
 `PdfView` is a native PDF view for Android, iOS, Mac Catalyst and Windows. It stacks the pages vertically and renders them in the background with the NexPDF engine. It supports pinch-to-zoom and double-tap zoom, keeping the point under your finger in place.
 
 ```csharp
-using NexPdf.Maui;
+using Nexdevit.NexPdf.Maui;
 
 NexPdfEngine.Activate(await LoadLicenseAsync(), AppInfo.PackageName);
 
