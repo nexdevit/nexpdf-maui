@@ -9,7 +9,8 @@ namespace Nexdevit.NexPdf.Maui;
 /// <example>
 /// <code>
 /// var view = new PdfView();
-/// await view.LoadAsync(File.ReadAllBytes(path));
+/// await view.LoadAsync(File.ReadAllBytes(path));            // or LoadAsync(bytes, password)
+/// view.PasswordRequired += (_, e) => AskForPassword(e.WrongPassword); // then set view.Password
 /// view.PageChanged += (_, page) => Title = $"Page {page + 1}";
 /// </code>
 /// </example>
@@ -21,10 +22,19 @@ public class PdfView : ContentView, IDisposable
 
     private readonly ScrollView _scroll;
     private readonly VerticalStackLayout _pages;
-    private readonly List<(double W, double H)> _sizes = new();
+    private List<(double W, double H)> _sizes = new();
     private readonly List<Image> _images = new();
+    // Dpi each page's Image currently shows (UI thread only); pages outside the render window are released.
+    private readonly Dictionary<int, int> _shown = new();
     private readonly ConcurrentDictionary<(int Page, int Dpi), byte[]> _cache = new();
     private NexPdfDocument? _doc;
+    // Bumped by every (re)load and by Dispose: a render or reload that started under an older value is discarded.
+    private int _generation;
+    private int _disposed;
+    // Largest bitmap a page is rendered to (pixels), so a long zoomed document cannot exhaust memory.
+    private const double MaxPagePixels = 12_000_000;
+    // Pages kept on screen beyond the render window; anything further has its image source released.
+    private const int KeepBeyondWindow = 1;
     private readonly SemaphoreSlim _engine = new(1, 1);
     private CancellationTokenSource _renderCts = new();
     private double _zoom = 1, _pinchStart = 1;
@@ -34,8 +44,25 @@ public class PdfView : ContentView, IDisposable
         nameof(DocumentBytes), typeof(byte[]), typeof(PdfView), null,
         propertyChanged: async (b, _, n) => { if (n is byte[] bytes) await ((PdfView)b).LoadAsync(bytes); });
 
-    /// <summary>PDF bytes to show; setting it opens the document.</summary>
+    /// <summary>PDF bytes to show; setting it opens the document (with <see cref="Password"/>).</summary>
     public byte[]? DocumentBytes { get => (byte[]?)GetValue(DocumentBytesProperty); set => SetValue(DocumentBytesProperty, value); }
+
+    public static readonly BindableProperty PasswordProperty = BindableProperty.Create(
+        nameof(Password), typeof(string), typeof(PdfView), null,
+        propertyChanged: async (b, _, n) =>
+        {
+            // A password given after an encrypted DocumentBytes failed to open retries it.
+            var view = (PdfView)b;
+            if (view._doc is null && view.DocumentBytes is byte[] bytes) await view.LoadAsync(bytes, (string?)n);
+        });
+
+    /// <summary>User or owner password for encrypted PDFs (RC4, AES-128, AES-256); null for none.
+    /// Set it before <see cref="DocumentBytes"/>, or after a <see cref="PasswordRequired"/> to retry.</summary>
+    public string? Password { get => (string?)GetValue(PasswordProperty); set => SetValue(PasswordProperty, value); }
+
+    /// <summary>Raised when the document is encrypted and the password is missing
+    /// (<see cref="PasswordRequiredEventArgs.WrongPassword"/> false) or wrong (true). <see cref="LoadFailed"/> is raised too.</summary>
+    public event EventHandler<PasswordRequiredEventArgs>? PasswordRequired;
 
     /// <summary>Raised with the 0-based page index when the page at the top of the view changes.</summary>
     public event EventHandler<int>? PageChanged;
@@ -44,11 +71,16 @@ public class PdfView : ContentView, IDisposable
     public event EventHandler<Exception>? LoadFailed;
 
     public int PageCount => _sizes.Count;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     public int CurrentPage => Math.Max(_currentPage, 0);
     public double Zoom => _zoom;
 
     /// <summary>The open document, for edits; call <see cref="ReloadAsync"/> after changing it.</summary>
-    public NexPdfDocument? Document => _doc;
+    public NexPdfDocument? Document => _disposed != 0 ? null : _doc;
+
+    /// <summary>Held around every engine call of the view (loading, page sizes, rendering); a sync client of
+    /// this view (<see cref="PdfViewSync.CreateSync"/>) holds it too.</summary>
+    internal SemaphoreSlim EngineLock => _engine;
 
     public PdfView()
     {
@@ -67,18 +99,32 @@ public class PdfView : ContentView, IDisposable
         SizeChanged += (_, _) => { Relayout(); QueueRender(); };
     }
 
-    /// <summary>Opens a document from bytes (PDF, or images and Office files the engine converts).</summary>
-    public async Task LoadAsync(byte[] bytes)
+    /// <summary>Opens a document from bytes (PDF, or pictures, Office files, EPUB / FictionBook / XPS books
+    /// and CBZ comics the engine converts), with <see cref="Password"/> when it is encrypted.</summary>
+    public Task LoadAsync(byte[] bytes) => LoadAsync(bytes, Password);
+
+    /// <summary>Opens a document from bytes; <paramref name="password"/> opens an encrypted PDF.</summary>
+    public async Task LoadAsync(byte[] bytes, string? password)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        // Cancel in-flight renders first: they hold the lock only for one page, so the wait below is short.
+        Interlocked.Increment(ref _generation);
+        _renderCts.Cancel();
         await _engine.WaitAsync();
         try
         {
-            _doc?.Dispose();
-            _doc = null;
-            _doc = await Task.Run(() => NexPdfDocument.OpenBytes(bytes));
+            // The old document is freed only here, with no render using it (renders re-check under the lock).
+            Interlocked.Exchange(ref _doc, null)?.Dispose();
+            if (IsDisposed) return;
+            var opened = await Task.Run(() => NexPdfDocument.OpenBytes(bytes, password));
+            if (IsDisposed) { opened.Dispose(); return; }
+            _doc = opened;
         }
         catch (Exception e)
         {
+            if (IsDisposed) return;
+            ClearPages();
+            if (IsPasswordError(e)) PasswordRequired?.Invoke(this, new PasswordRequiredEventArgs(e.Message == "incorrect password"));
             LoadFailed?.Invoke(this, e);
             return;
         }
@@ -86,33 +132,55 @@ public class PdfView : ContentView, IDisposable
         await ReloadAsync();
     }
 
+    /// <summary>True when an open failed because the password was missing or wrong.</summary>
+    public static bool IsPasswordError(Exception e) => e.Message is "password required" or "incorrect password";
+
     /// <summary>Re-reads page sizes and re-renders, after the document was edited.</summary>
     public async Task ReloadAsync()
     {
-        if (_doc is null) return;
-        _cache.Clear();
-        _sizes.Clear();
+        if (_doc is null || IsDisposed) return;
+        var generation = Interlocked.Increment(ref _generation);
+        _renderCts.Cancel();
+        List<(double W, double H)> sizes;
         await _engine.WaitAsync();
         try
         {
+            // A newer reload or load, or Dispose, started while this one waited: it owns the result.
             var doc = _doc;
-            var sizes = await Task.Run(() => Enumerable.Range(0, doc.PageCount).Select(i => (doc.PageWidth(i), doc.PageHeight(i))).ToList());
-            _sizes.AddRange(sizes);
+            if (doc is null || IsDisposed || generation != Volatile.Read(ref _generation)) return;
+            // Built locally and swapped in below, so overlapping reloads can never append to each other's list.
+            sizes = await Task.Run(() => Enumerable.Range(0, doc.PageCount).Select(i => (doc.PageWidth(i), doc.PageHeight(i))).ToList());
+            if (IsDisposed || generation != Volatile.Read(ref _generation)) return;
+            _cache.Clear();
         }
         finally { _engine.Release(); }
 
-        _pages.Children.Clear();
-        _images.Clear();
-        foreach (var _ in _sizes)
+        await MainThread.InvokeOnMainThreadAsync(() =>
         {
-            var img = new Image { Aspect = Aspect.AspectFit, BackgroundColor = Colors.White };
-            _images.Add(img);
-            _pages.Children.Add(new Border { StrokeThickness = 0, Content = img, Shadow = new Shadow { Opacity = 0.18f, Radius = 6, Offset = new Point(0, 2) } });
-        }
+            if (IsDisposed || generation != Volatile.Read(ref _generation)) return;
+            ClearPages();
+            _sizes = sizes;
+            foreach (var _ in _sizes)
+            {
+                var img = new Image { Aspect = Aspect.AspectFit, BackgroundColor = Colors.White };
+                _images.Add(img);
+                _pages.Children.Add(new Border { StrokeThickness = 0, Content = img, Shadow = new Shadow { Opacity = 0.18f, Radius = 6, Offset = new Point(0, 2) } });
+            }
+            Relayout();
+            UpdateCurrentPage();
+            QueueRender();
+        });
+    }
+
+    /// <summary>Drops every page image (releasing their bitmaps) and the page list.</summary>
+    private void ClearPages()
+    {
+        foreach (var img in _images) img.Source = null;
+        _images.Clear();
+        _shown.Clear();
+        _pages.Children.Clear();
+        _sizes = new();
         _currentPage = -1;
-        Relayout();
-        UpdateCurrentPage();
-        QueueRender();
     }
 
     /// <summary>Scrolls to a 0-based page.</summary>
@@ -200,41 +268,72 @@ public class PdfView : ContentView, IDisposable
         }
     }
 
-    /// <summary>Renders the visible pages (and one either side) at the current zoom.</summary>
+    private int DpiFor(int page, double density)
+    {
+        var dpi = Math.Clamp(Math.Round(72 * FitScale(page) * _zoom * density / 12) * 12, 36, 600);
+        // Cap the bitmap: at 600 dpi a page is ~35 megapixels, which a long document multiplies out of memory.
+        var (w, h) = _sizes[page];
+        var area = Math.Max(w * h, 1);
+        var cap = Math.Floor(72 * Math.Sqrt(MaxPagePixels / area) / 12) * 12;
+        return (int)Math.Max(36, Math.Min(dpi, cap));
+    }
+
+    /// <summary>Renders the visible pages (and one either side) at the current zoom, and releases the
+    /// images of pages far from the viewport (they are rendered again, from the byte cache, on return).</summary>
     private void QueueRender()
     {
-        if (_doc is null || _images.Count == 0 || Width <= 0) return;
+        if (_doc is null || IsDisposed || _images.Count == 0 || Width <= 0) return;
         _renderCts.Cancel();
         _renderCts = new CancellationTokenSource();
         var token = _renderCts.Token;
+        var generation = Volatile.Read(ref _generation);
         var density = DeviceDisplay.Current.MainDisplayInfo.Density;
         var first = Math.Max(0, CurrentPage - 1);
         var last = Math.Min(_images.Count - 1, CurrentPage + 2);
-        var jobs = Enumerable.Range(first, last - first + 1)
-            .Select(i => (Page: i, Dpi: (int)Math.Clamp(Math.Round(72 * FitScale(i) * _zoom * density / 12) * 12, 36, 600)))
-            .ToList();
+
+        for (var i = 0; i < _images.Count; i++)
+        {
+            if (i >= first - KeepBeyondWindow && i <= last + KeepBeyondWindow) continue;
+            if (_shown.Remove(i)) _images[i].Source = null;
+        }
+
+        var jobs = Enumerable.Range(first, last - first + 1).Select(i => (Page: i, Dpi: DpiFor(i, density))).ToList();
         _ = Task.Run(async () =>
         {
-            await Task.Delay(60, token); // let scrolling and pinching settle
-            foreach (var (page, dpi) in jobs)
+            try
             {
-                if (token.IsCancellationRequested) return;
-                if (!_cache.TryGetValue((page, dpi), out var png))
+                await Task.Delay(60, token); // let scrolling and pinching settle
+                foreach (var (page, dpi) in jobs)
                 {
-                    await _engine.WaitAsync(token);
-                    try { png = _doc?.RenderPagePng(page, dpi) ?? Array.Empty<byte>(); }
-                    finally { _engine.Release(); }
-                    if (png.Length == 0) continue;
-                    _cache[(page, dpi)] = png;
-                    TrimCache(page);
-                }
-                var bytes = png;
-                MainThread.BeginInvokeOnMainThread(() =>
-                {
-                    if (!token.IsCancellationRequested && page < _images.Count)
+                    if (token.IsCancellationRequested) return;
+                    if (!_cache.TryGetValue((page, dpi), out var png))
+                    {
+                        await _engine.WaitAsync(token);
+                        try
+                        {
+                            // Dispose or a reload may have run while this waited: never touch a freed document.
+                            var doc = _doc;
+                            if (doc is null || IsDisposed || token.IsCancellationRequested || generation != Volatile.Read(ref _generation)) return;
+                            png = doc.RenderPagePng(page, dpi);
+                        }
+                        finally { _engine.Release(); }
+                        if (png.Length == 0) continue;
+                        if (generation != Volatile.Read(ref _generation)) return;
+                        _cache[(page, dpi)] = png;
+                        TrimCache(page);
+                    }
+                    var bytes = png;
+                    MainThread.BeginInvokeOnMainThread(() =>
+                    {
+                        if (token.IsCancellationRequested || IsDisposed || generation != Volatile.Read(ref _generation) || page >= _images.Count) return;
+                        if (_shown.TryGetValue(page, out var shownDpi) && shownDpi == dpi) return;
+                        _shown[page] = dpi;
                         _images[page].Source = ImageSource.FromStream(() => new MemoryStream(bytes));
-                });
+                    });
+                }
             }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
         }, token);
     }
 
@@ -244,11 +343,32 @@ public class PdfView : ContentView, IDisposable
             _cache.TryRemove(key, out _);
     }
 
+    /// <summary>Frees the document once no render or reload is using it. Safe to call from the UI thread:
+    /// when the engine is busy the free is queued behind it instead of blocking.</summary>
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Interlocked.Increment(ref _generation);
         _renderCts.Cancel();
-        _doc?.Dispose();
-        _doc = null;
+        if (_engine.Wait(0)) FreeDocumentAndRelease();
+        else _ = Task.Run(async () => { await _engine.WaitAsync(); FreeDocumentAndRelease(); });
+        _cache.Clear();
+        foreach (var img in _images) img.Source = null;
+        _shown.Clear();
         GC.SuppressFinalize(this);
     }
+
+    // Called holding the engine lock: renders that queued behind it see IsDisposed and leave.
+    private void FreeDocumentAndRelease()
+    {
+        try { Interlocked.Exchange(ref _doc, null)?.Dispose(); }
+        finally { _engine.Release(); }
+    }
+}
+
+/// <summary>Arguments of <see cref="PdfView.PasswordRequired"/>.</summary>
+public sealed class PasswordRequiredEventArgs(bool wrongPassword) : EventArgs
+{
+    /// <summary>True when a password was given and it is wrong; false when none was given.</summary>
+    public bool WrongPassword { get; } = wrongPassword;
 }

@@ -9,8 +9,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Nexdevit.NexPdf.Maui</PackageId>
-    <Version>1.0.1</Version>
+    <Version>1.1.1</Version>
     <Description>NexPDF for .NET MAUI: a native PDF view with pinch and double-tap zoom, powered by the NexPDF engine.</Description>
+    <PackageProjectUrl>https://nexpdf.dev</PackageProjectUrl>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">15.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">24.0</SupportedOSPlatformVersion>

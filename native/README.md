@@ -4,7 +4,7 @@ NexPdf.Maui links the NexPDF engine from this folder (or from `-p:NexPdfNativeDi
 Download the assets of the matching release from this repository's Releases page and unpack them:
 
 ```bash
-v=1.0.1
+v=1.1.1
 gh release download "v$v" --repo nexdevit/nexpdf-maui --dir /tmp/nexpdf-$v
 unzip -q /tmp/nexpdf-$v/NexPdfCore.xcframework.zip -d native/               # iOS, Mac Catalyst
 unzip -q /tmp/nexpdf-$v/nexpdf-android-$v.aar 'jni/*' -d native/android/    # Android
